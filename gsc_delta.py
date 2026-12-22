@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import re
 import sys
+from urllib.parse import urlsplit
 from zipfile import BadZipFile, ZipFile
 from zlib import error as ZlibError
 
@@ -170,7 +171,35 @@ def values(m: Metrics) -> dict:
     return dict(clicks=m.clicks, impressions=m.impressions, ctr_percent=m.ctr, position=m.position)
 
 
-def matched(now: Table, before: Table, limit: int) -> dict:
+def click_breakdown(now: Metrics, before: Metrics) -> dict | None:
+    """Exact midpoint split of change in I * CTR, displayed as whole clicks."""
+    a, b = before.impressions, now.impressions
+    if not a or not b:
+        return None
+    numerator = (b - a) * (before.clicks * b + now.clicks * a)
+    denominator = 2 * a * b
+    # Round half away from zero and preserve both the total and reversal symmetry.
+    magnitude = (abs(numerator) + denominator // 2) // denominator
+    volume = -magnitude if numerator < 0 else magnitude
+    return {"from_impressions": volume, "from_ctr": now.clicks - before.clicks - volume}
+
+
+def display_path(label: str) -> str:
+    """Omit domain, URL params and fragments in displayed page rows only."""
+    try:
+        page = urlsplit(label)
+    except ValueError:
+        return "[invalid URL omitted]"
+    if page.scheme and page.scheme.lower() not in ("http", "https"):
+        return "[invalid URL omitted]"
+    if page.scheme and not page.hostname:
+        return "[invalid URL omitted]"
+    if not page.netloc and not page.path.startswith("/"):
+        return "[unrecognized URL omitted]"
+    return (page.path or "/") + ("…" if page.query or page.fragment else "")
+
+
+def matched(now: Table, before: Table, limit: int, *, breakdown=False, paths_only=False) -> dict:
     common = now.keys() & before.keys()
     delta = {k: now[k].clicks - before[k].clicks for k in common}
     result = {
@@ -178,19 +207,25 @@ def matched(now: Table, before: Table, limit: int) -> dict:
         "current_only": len(now.keys() - before.keys()),
         "previous_only": len(before.keys() - now.keys()),
     }
+    if paths_only:
+        result["paths_only"] = True
     for direction, multiplier in (("gains", 1), ("losses", -1)):
         keys = sorted(
             (k for k, d in delta.items() if d * multiplier > 0),
             key=lambda k: (-delta[k] * multiplier, k),
         )
-        result[direction] = [
-            dict(label=k, current=now[k].clicks, previous=before[k].clicks, change=delta[k])
-            for k in keys[:limit]
-        ]
+        result[direction] = []
+        for k in keys[:limit]:
+            entry = dict(label=display_path(k) if paths_only else k,
+                         current=now[k].clicks, previous=before[k].clicks, change=delta[k])
+            if breakdown:
+                entry["click_breakdown"] = click_breakdown(now[k], before[k])
+            result[direction].append(entry)
     return result
 
 
-def compare(now: Period, before: Period, limit: int = 5, include_queries: bool = False) -> dict:
+def compare(now: Period, before: Period, limit: int = 5, include_queries: bool = False,
+            *, breakdown=False, paths_only=False) -> dict:
     warnings = []
     if len(now.days) != len(before.days):
         warnings.append("Unequal day counts. Review clicks per reported day alongside raw totals.")
@@ -209,10 +244,13 @@ def compare(now: Period, before: Period, limit: int = 5, include_queries: bool =
             "clicks_per_day": t.clicks / len(period.days),
             **values(t),
         }
+    if breakdown:
+        result["click_breakdown"] = click_breakdown(aggregate(now.days), aggregate(before.days))
     for dim in (("pages", "queries") if include_queries else ("pages",)):
         a, b = getattr(now, dim), getattr(before, dim)
         if a and b:
-            result[dim] = matched(a, b, limit)
+            result[dim] = matched(a, b, limit, breakdown=breakdown,
+                                  paths_only=paths_only and dim == "pages")
         elif a or b:
             warnings.append(f"Only one export includes {dim}. This table is omitted.")
     return result
@@ -259,6 +297,23 @@ def markdown(result: dict) -> str:
         "",
         "Totals use the daily chart. CTR change is in percentage points. Lower position is better.",
     ]
+    split = "click_breakdown" in result
+    if split:
+        value = result["click_breakdown"]
+        lines += ["", "## Click change by metric", ""]
+        if value is not None:
+            lines += [
+                f"Impressions {value['from_impressions']:+,} clicks · "
+                f"CTR {value['from_ctr']:+,} clicks · total {n['clicks']-p['clicks']:+,} clicks.",
+            ]
+        else:
+            lines += ["The daily total has no impressions in at least one period."]
+        lines += [
+            "",
+            "Each metric’s change is multiplied by the mean of the other metric. "
+            "Figures are rounded to whole clicks. A dash indicates missing CTR. "
+            "The calculation alone cannot establish cause.",
+        ]
     for dim in ("pages", "queries"):
         if dim not in result:
             continue
@@ -270,6 +325,8 @@ def markdown(result: dict) -> str:
             f"{table['matched']} matched · {table['current_only']} current only · "
             f"{table['previous_only']} previous only",
         ]
+        if table.get("paths_only"):
+            lines += ["", "Paths omit domains, query strings and fragments. Each row is one URL."]
         for direction in ("gains", "losses"):
             if not table[direction]:
                 continue
@@ -277,12 +334,17 @@ def markdown(result: dict) -> str:
                 "",
                 f"### Largest click {direction}",
                 "",
-                "| Item | Current | Previous | Change |",
-                "| --- | ---: | ---: | ---: |",
+                "| Item | Current | Previous | Change |" +
+                (" From impressions | From CTR |" if split else ""),
+                "| --- | ---: | ---: | ---: |" + (" ---: | ---: |" if split else ""),
             ]
             for row in table[direction]:
                 lines.append(f"| {cell(row['label'])} | {row['current']:,} | "
                              f"{row['previous']:,} | {row['change']:+,} |")
+                if split:
+                    value = row["click_breakdown"]
+                    lines[-1] += (" — | — |" if value is None else
+                                  f" {value['from_impressions']:+,} | {value['from_ctr']:+,} |")
     return "\n".join(lines + [
         "",
         "An absent row is unknown. Changes are calculated only for exact matches. "
@@ -297,13 +359,17 @@ def main() -> int:
     cli.add_argument("previous", type=Path, help="earlier export for comparison")
     cli.add_argument("--json", action="store_true", help="write JSON instead of Markdown")
     cli.add_argument("--queries", action="store_true", help="also include matched search terms")
-    cli.add_argument("--no-pages", action="store_true", help="omit page URLs")
+    vis = cli.add_mutually_exclusive_group()
+    vis.add_argument("--no-pages", action="store_true", help="omit page URLs")
+    vis.add_argument("--paths-only", action="store_true", help="omit domains, URL parameters and fragments")
+    cli.add_argument("--breakdown", action="store_true", help="split click changes into impressions and CTR")
     cli.add_argument("--top", type=int, default=5, metavar="N", help="1 to 50 rows per direction")
     args = cli.parse_args()
     if not 1 <= args.top <= 50:
         cli.error("--top must be between 1 and 50")
     try:
-        result = compare(read_period(args.current), read_period(args.previous), args.top, args.queries)
+        result = compare(read_period(args.current), read_period(args.previous), args.top, args.queries,
+                         breakdown=args.breakdown, paths_only=args.paths_only)
     except (BadZipFile, OSError, RuntimeError, ValueError, csv.Error, ZlibError, EOFError) as exc:
         print("Import failed: " + clean(str(exc))[:260], file=sys.stderr)
         return 2

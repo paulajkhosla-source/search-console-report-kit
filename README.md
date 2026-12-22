@@ -22,6 +22,25 @@ On Windows, use `py -3` in place of `python3`. Both examples contain fictional d
 
 > The hiking backpacks collection gained 986 clicks while rain jackets lost 341. Before changing the rain jackets page, check whether its impressions fell or a smaller share of searchers clicked through.
 
+## More impressions but fewer clicks?
+
+In the example, rain jackets got 9,496 more impressions while click-through fell from 6.20% to 4.06%. One way to explain the 341-click decline is to split the change between the two metrics.
+
+```sh
+python3 gsc_delta.py examples/Alpine-November.zip examples/Alpine-October.zip --breakdown --paths-only --top 3
+```
+
+| Page | From impressions | From CTR | Click change |
+| --- | ---: | ---: | ---: |
+| Rain jackets | +487 | −828 | −341 |
+| Hiking backpacks | −175 | +1,161 | +986 |
+
+Read the [worked output](examples/click-changes.md) or try the [interactive four-number calculator](https://serpfolio.paulajkhosla.chatgpt.site/tools/click-change?utm_source=github) without any files.
+
+Clicks equal impressions times CTR as a fraction. Multiply the change in impressions by the mean of the two rates. Multiply the change in CTR by the mean of the two impression counts. The two amounts sum to the change in clicks. This is the midpoint method, also called the [Bennet decomposition](https://www.cnb.cz/export/sites/cnb/en/monetary-policy/.galleries/balance-of-payments-reports/balance_of_payments_report_2023.pdf_505502358.pdf#page=45). The kit rounds the impressions contribution to the nearest click, with ties away from zero. The remainder goes to CTR. A zero impression count in either period makes the breakdown unavailable.
+
+Use this arithmetic to choose a follow-up. Check the mix of queries, devices and positions before changing the rain jackets page. Neither number proves what caused the change.
+
 ## Use your own exports
 
 1. In Google Search Console, open **Performance → Search results**. Set the chart to Daily with Clicks and Impressions enabled. Leave Compare off.
@@ -38,8 +57,12 @@ python3 gsc_delta.py current.zip previous.zip --no-pages --json > client-report.
 | --- | --- |
 | `--top N` | Show up to N gains and N losses per table, from 1 to 50. Default is 5. |
 | `--queries` | Include matching search terms. These can be sensitive and are off by default. |
+| `--breakdown` | Add whole-click contributions to the totals and each displayed match. JSON includes a `click_breakdown` object or `null` if CTR is undefined. |
+| `--paths-only` | Match the original URLs, then show paths without domains, URL parameters or fragments. Separate URLs can share a displayed path. |
 | `--no-pages` | Omit page URLs, including their parameters. |
 | `--json` | Emit structured data, with CTR in percent. |
+
+The default report can include complete URLs. Review it before sharing. Choose either `--paths-only` or `--no-pages` when appropriate. Paths can still contain private details. Neither option changes search terms included via `--queries`.
 
 A daily `Chart.csv` works by itself. With ZIPs, the tool also reads the English Top pages, Top queries and Filter tables. It ignores other tables. Use original comma-separated UTF-8 files with ISO dates and English decimal points. Limits are 12 MiB per input, 24 MiB of CSV data per ZIP and 20,000 data rows per performance table.
 
