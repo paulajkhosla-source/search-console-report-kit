@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env*
+*.zip
+*.csv
+!examples/Alpine-November.zip
+!examples/Alpine-October.zip
+client-report.*
+local/
